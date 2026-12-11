@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 #[cfg(target_os = "android")]
 mod widgets;
@@ -104,12 +105,18 @@ async fn app_update(
     }
 }
 
+#[derive(Default)]
+struct LoginRecovery {
+    full_login_generation: u64,
+    last_failure: Option<(Instant, Reply)>,
+}
+
 struct Shell {
     app_handle: OnceLock<AppHandle>,
     direct: Direct,
     student_cards: hongsi_student_card::StudentCards,
     credentials: credentials::Store,
-    login_lock: Mutex<()>,
+    login_lock: Mutex<LoginRecovery>,
     saved: Mutex<CredentialState>,
     operations: Arc<tokio::sync::RwLock<()>>,
     revoked: AtomicBool,
@@ -121,7 +128,7 @@ fn shared_shell(credentials: credentials::Store) -> Arc<Shell> {
         app_handle: OnceLock::new(),
         direct: Direct::new(server_base()), credentials,
         student_cards: hongsi_student_card::StudentCards::default(),
-        login_lock: Mutex::new(()), saved: Mutex::new(CredentialState::default()),
+        login_lock: Mutex::new(LoginRecovery::default()), saved: Mutex::new(CredentialState::default()),
         operations: Arc::new(tokio::sync::RwLock::new(())), revoked: AtomicBool::new(false),
     })).clone()
 }
@@ -234,18 +241,7 @@ fn need_login() -> Reply {
     Reply::error(401, "unauthorized", "로그인이 필요해요.")
 }
 
-async fn relogin(shell: &Shell, seen: u64) -> Result<(), Reply> {
-    let _guard = shell.login_lock.lock().await;
-    if shell.revoked.load(Ordering::Acquire) || shell.direct.session_revoked() {
-        return Err(Reply::error(
-            401,
-            "session_revoked",
-            "다시 로그인해 주세요.",
-        ));
-    }
-    if shell.direct.generation() != seen && shell.direct.logged_in().await {
-        return Ok(());
-    }
+async fn relogin_locked(shell: &Shell) -> Result<(), Reply> {
     let Some(saved) = saved_login(shell)
         .await
         .map_err(|e| Reply::error(503, "credentials_unavailable", e))?
@@ -270,7 +266,7 @@ async fn relogin(shell: &Shell, seen: u64) -> Result<(), Reply> {
         )),
         _ if reply.code() == Some("session_revoked") => Err(reply),
         s if s >= 500 => Err(reply),
-        _ => Err(need_login()),
+        _ => Err(Reply::error(409, "school_retry_required", "다시 시도해 주세요.")),
     }
 }
 
@@ -313,35 +309,82 @@ async fn ensure_login(shell: &Shell) -> Result<(), Reply> {
     Err(need_login())
 }
 
-async fn refresh_classroom(shell: &Shell, seen: u64) -> Result<(), Reply> {
-    let reply = {
-        let _guard = shell.login_lock.lock().await;
-        if shell.revoked.load(Ordering::Acquire) || shell.direct.session_revoked() {
-            return Err(Reply::error(
-                401,
-                "session_revoked",
-                "다시 로그인해 주세요.",
-            ));
-        }
-        if shell.direct.generation() != seen && shell.direct.logged_in().await {
-            return Ok(());
-        }
-        let reply = shell.direct.refresh_classroom().await;
-        if reply.status == 200 && persist_auth_locked(shell).await.is_err() {
-            tracing::warn!("갱신한 클래스룸 인증값을 기기 보안 저장소에 보관하지 못했어요");
-        }
-        reply
-    };
-    if reply.status == 200 {
-        Ok(())
-    } else if reply.needs_login() || reply.code() == Some("classroom_token_expired") {
-        relogin(shell, seen).await
-    } else {
-        Err(reply)
-    }
+enum Recovery {
+    Classroom,
+    School,
 }
 
-async fn call<F, Fut>(shell: &Arc<Shell>, defer_save: bool, f: F) -> Reply
+fn recoverable(reply: &Reply) -> bool {
+    (reply.needs_login() && reply.code() != Some("session_revoked"))
+        || reply.code() == Some("school_reauth_required")
+}
+
+async fn recover_login(
+    shell: &Shell,
+    seen: u64,
+    started: Instant,
+    classroom: bool,
+) -> Result<Recovery, Reply> {
+    let mut state = shell.login_lock.lock().await;
+    if shell.revoked.load(Ordering::Acquire) || shell.direct.session_revoked() {
+        return Err(Reply::error(401, "session_revoked", "다시 로그인해 주세요."));
+    }
+    if state.full_login_generation > seen {
+        return Ok(Recovery::School);
+    }
+    if let Some((_, error)) = state.last_failure.as_ref().filter(|(at, _)| *at >= started) {
+        return Err(error.clone());
+    }
+    if classroom {
+        if shell.direct.generation() != seen {
+            return Ok(Recovery::Classroom);
+        }
+        let reply = shell.direct.refresh_classroom().await;
+        if reply.status == 200 {
+            if persist_auth_locked(shell).await.is_err() {
+                tracing::warn!("갱신한 클래스룸 인증값을 기기 보안 저장소에 보관하지 못했어요");
+            }
+            return Ok(Recovery::Classroom);
+        }
+        if !recoverable(&reply) {
+            return Err(reply);
+        }
+    }
+    if let Err(error) = relogin_locked(shell).await {
+        state.last_failure = Some((Instant::now(), error.clone()));
+        return Err(error);
+    }
+    state.full_login_generation = shell.direct.generation();
+    state.last_failure = None;
+    Ok(Recovery::School)
+}
+
+async fn with_login_retry<T, F, Fut>(shell: &Shell, read_only: bool, request: F) -> Result<T, Reply>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T, Reply>>,
+{
+    let started = Instant::now();
+    let seen = shell.direct.generation();
+    let classroom = match request().await {
+        Err(error) if recoverable(&error) => error.code() == Some("classroom_token_expired"),
+        result => return result,
+    };
+    let recovered = recover_login(shell, seen, started, classroom).await?;
+    let mut result = request().await;
+    if read_only && matches!(recovered, Recovery::Classroom)
+        && result.as_ref().is_err_and(recoverable)
+    {
+        recover_login(shell, seen, started, false).await?;
+        result = request().await;
+    }
+    if result.as_ref().is_err_and(recoverable) {
+        return Err(Reply::error(409, "school_retry_required", "다시 시도해 주세요."));
+    }
+    result
+}
+
+async fn call<F, Fut>(shell: &Arc<Shell>, method: &str, defer_save: bool, f: F) -> Reply
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Reply>,
@@ -352,21 +395,10 @@ where
         }
         return reply;
     }
-    let seen = shell.direct.generation();
-    let mut reply = f().await;
-    let recovery = if reply.code() == Some("classroom_token_expired") {
-        Some(refresh_classroom(shell, seen).await)
-    } else if reply.needs_login() && reply.code() != Some("session_revoked") {
-        Some(relogin(shell, seen).await)
-    } else {
-        None
-    };
-    if let Some(recovery) = recovery {
-        reply = match recovery {
-            Ok(()) => f().await,
-            Err(e) => e,
-        };
-    }
+    let reply = with_login_retry(shell, method == "GET", || async {
+        let reply = f().await;
+        if reply.status >= 400 { Err(reply) } else { Ok(reply) }
+    }).await.unwrap_or_else(|error| error);
     if reply.code() == Some("session_revoked") || shell.direct.session_revoked() {
         clear_revoked_login(shell).await;
         return Reply::error(
@@ -462,7 +494,7 @@ async fn api(
 
     let _operations = shell.operations.read().await;
     let defer_save = method == "GET" && matches!(path.as_str(), "/api/me" | "/api/attendance/active");
-    let reply = call(&shell, defer_save, || {
+    let reply = call(&shell, &method, defer_save, || {
         shell.direct.request(&method, &path, body.clone())
     })
     .await;
@@ -550,7 +582,7 @@ async fn submit_assignment(
 #[tauri::command]
 async fn submission_status(shell: State<'_, Arc<Shell>>, cmid: i64, job_id: String, verify: bool) -> Result<ApiResponse, String> {
     let _operations = shell.operations.read().await;
-    let reply = call(&shell, false, || shell.direct.submission_status(cmid, &job_id, verify)).await;
+    let reply = call(&shell, "GET", false, || shell.direct.submission_status(cmid, &job_id, verify)).await;
     Ok(respond(&shell, reply))
 }
 
@@ -636,23 +668,7 @@ async fn download(
     if let Err(reply) = ensure_login(&shell).await {
         return Err(message(&reply));
     }
-    let seen = shell.direct.generation();
-    let mut result = fetch_file(&shell.direct, &source).await;
-    if let Err(reply) = &result {
-        let recovery = if reply.code() == Some("classroom_token_expired") {
-            Some(refresh_classroom(&shell, seen).await)
-        } else if reply.needs_login() {
-            Some(relogin(&shell, seen).await)
-        } else {
-            None
-        };
-        if let Some(recovery) = recovery {
-            result = match recovery {
-                Ok(()) => fetch_file(&shell.direct, &source).await,
-                Err(e) => Err(e),
-            };
-        }
-    }
+    let result = with_login_retry(&shell, true, || fetch_file(&shell.direct, &source)).await;
     persist_auth(&shell).await;
     let (_, bytes) = result.map_err(|r| message(&r))?;
     let name = name.rsplit('/').next().unwrap_or(&name).to_string();

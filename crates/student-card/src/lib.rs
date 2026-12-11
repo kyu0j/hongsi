@@ -82,7 +82,6 @@ pub struct Ticket {
     request: u64,
     started: Instant,
     cancel: CancellationToken,
-    fresh: bool,
 }
 
 impl Ticket {
@@ -183,7 +182,6 @@ impl StudentCards {
             request: id,
             started: Instant::now(),
             cancel,
-            fresh,
         })
     }
 
@@ -239,20 +237,26 @@ impl StudentCards {
                     && used.elapsed() < Duration::from_secs(300)
             })
         };
-        let mut session = match cached {
-            Some((session, _)) => session,
-            None if !ticket.fresh => {
-                return Err(Failure::authentication(
-                    "학생증을 다시 불러와 주세요.",
-                ))
+        let issued = if let Some((session, _)) = cached {
+            match session.qr(ticket.started).await {
+                Ok(ready) => Some((session, ready)),
+                Err(error) if error.state == "authentication_required" => None,
+                Err(error) => return Err(error),
             }
-            None => {
-                let mut session = Session::new(owner, context)?;
-                session.login(password, context).await?;
-                session
-            }
+        } else {
+            None
         };
-        let ready = session.qr(ticket.started).await?;
+        let (mut session, ready) = if let Some(issued) = issued {
+            issued
+        } else {
+            if !self.state.lock().unwrap().active(ticket) {
+                return Err(Failure::cancelled());
+            }
+            let mut session = Session::new(owner, context)?;
+            session.login(password, context).await?;
+            let ready = session.qr(ticket.started).await?;
+            (session, ready)
+        };
         let locale_version = std::mem::take(&mut session.locale_version);
         let mut state = self.state.lock().unwrap();
         if !state.active(ticket) {
