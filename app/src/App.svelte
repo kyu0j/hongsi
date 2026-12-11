@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { watchPressFeedback } from './shared/utils/press-feedback';
+  import { watchUserActivity } from './shared/state/user-activity';
   import { clock, watchClock } from './shared/state/clock.svelte';
   import { watchCalendarState } from './features/calendar/calendar-sync.svelte';
   import { watchAppUpdates } from './features/updates/app-update.svelte';
@@ -199,7 +200,8 @@
       const stopCalendar = watchCalendarState();
       const stopAttendance = watchAttendanceReceipts();
       const stopLocation = watchAttendanceLocation();
-      return () => { stopCalendar(); stopAttendance(); stopLocation(); };
+      const stopActivity = watchUserActivity();
+      return () => { stopCalendar(); stopAttendance(); stopLocation(); stopActivity(); };
     });
   });
 

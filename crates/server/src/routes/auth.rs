@@ -175,6 +175,15 @@ pub(crate) async fn delete_account(
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
 
+pub(crate) async fn record_activity(State(st): State<Shared>, user: CurrentUser) -> ApiResult<Value> {
+    sqlx::query("update users set last_active_at = now() where id = $1
+        and (last_active_at is null or last_active_at <= now() - interval '5 minutes')")
+        .bind(user.session.user_id)
+        .execute(&st.db)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub(crate) async fn me(user: CurrentUser) -> ApiResult<Value> {
     let Ok(school) = user.session.school() else {
         return Ok(Json(json!({

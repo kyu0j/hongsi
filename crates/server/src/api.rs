@@ -34,6 +34,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/auth/recover", post(auth::recover))
         .route("/api/auth/reconnect", post(auth::reconnect))
         .route("/api/me", get(routes::auth::me))
+        .route("/api/me/activity", post(routes::auth::record_activity))
         .route("/api/school/revisions", get(crate::school_records::revisions))
         .route("/api/school/stored", get(crate::school_records::stored))
         .route("/api/school/{kind}", post(crate::school_records::start).put(crate::school_records::complete).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))

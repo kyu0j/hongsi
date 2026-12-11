@@ -200,6 +200,7 @@ export const api = {
   logoutAll: () => request<{ ok: boolean }>('POST', '/api/auth/logout-all'),
   deleteAccount: () => request<{ ok: boolean }>('DELETE', '/api/auth/account', { confirm: true }),
   me: () => request<{ profile: Profile; remembered: boolean }>('GET', '/api/me'),
+  recordActivity: () => request<{ ok: boolean }>('POST', '/api/me/activity'),
   fileUrl(src: FileSource, inline = false) {
     const base =
       src.kind === 'assign'
