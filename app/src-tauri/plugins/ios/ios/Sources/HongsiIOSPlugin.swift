@@ -43,6 +43,7 @@ final class HongsiIOSPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewCon
     private var mapTracking: MapTracking?
     private var updater: HongsiAppUpdate?
     private weak var studentCardWebView: WKWebView?
+    private var previousBrightness: (screen: UIScreen, level: CGFloat)?
 
     @objc override func load(webview: WKWebView) {
         studentCardWebView = webview
@@ -57,6 +58,7 @@ final class HongsiIOSPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewCon
         Task { @MainActor in location.cancel() }
     }
     @objc private func studentCardPause() {
+        restoreBrightness()
         Task { @MainActor in mapTracking?.pause() }
         studentCardWebView?.evaluateJavaScript("window.dispatchEvent(new Event('hongsi-pause'))", completionHandler: nil)
     }
@@ -64,6 +66,25 @@ final class HongsiIOSPlugin: Plugin, QLPreviewControllerDataSource, QLPreviewCon
         Task { @MainActor in mapTracking?.resume(); location.prepare() }
         studentCardWebView?.evaluateJavaScript("window.dispatchEvent(new Event('hongsi-resume'))", completionHandler: nil)
     }
+    private func restoreBrightness() {
+        guard let previous = previousBrightness else { return }
+        previous.screen.brightness = previous.level
+        previousBrightness = nil
+    }
+
+    @objc func setStudentCardBrightness(_ invoke: Invoke) {
+        DispatchQueue.main.async { [self] in
+            operation(invoke) {
+                let value = try invoke.parseArgs(ValueArgs.self).value
+                guard let level = Double(value) else { restoreBrightness(); return }
+                guard UIApplication.shared.applicationState == .active,
+                      let screen = studentCardWebView?.window?.windowScene?.screen else { return }
+                if previousBrightness == nil { previousBrightness = (screen, screen.brightness) }
+                screen.brightness = CGFloat(level)
+            }
+        }
+    }
+
     @objc func studentCardContext(_ invoke: Invoke) {
         DispatchQueue.main.async { [self] in
             guard let webview = studentCardWebView else { invoke.reject("학생증 QR을 준비하지 못했어요."); return }

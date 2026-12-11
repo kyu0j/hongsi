@@ -897,6 +897,7 @@ pub fn run_app() {
             student_card_open,
             student_card_refresh,
             student_card_close,
+            student_card::student_card_brightness,
             sync_widgets,
             set_widget_theme,
             widget_intent,

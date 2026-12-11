@@ -71,6 +71,20 @@ async fn native(app: &AppHandle, command: &str, value: &str) -> Result<serde_jso
         .map_err(|_| Failure::unavailable());
 }
 
+#[tauri::command]
+pub async fn student_card_brightness(app: tauri::AppHandle, value: Option<f32>) -> Result<(), String> {
+    #[cfg(mobile)]
+    {
+        let level = value.map(|v| v.clamp(0.01, 1.0).to_string()).unwrap_or_default();
+        native(&app, "setStudentCardBrightness", &level)
+            .await
+            .map_err(|_| "setStudentCardBrightness".to_string())?;
+    }
+    #[cfg(not(mobile))]
+    let _ = (app, value);
+    Ok(())
+}
+
 #[cfg(mobile)]
 pub async fn request(app: &AppHandle, shell: &Shell, view_id: &str, fresh: bool) -> CardResult {
     let ticket = match shell.student_cards.begin(view_id, fresh) {

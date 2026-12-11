@@ -11,7 +11,13 @@
     | { state: 'ready'; imageDataUrl: string; validForMs: number; processingMs: number }
     | { state: 'authentication_required' | 'credentials_required' | 'unavailable'; message: string; retryable?: boolean };
 
-  let { open = $bindable(false) }: { open: boolean } = $props();
+  let { open = $bindable(false), brightness }: { open: boolean; brightness: number } = $props();
+  let brightnessChange = Promise.resolve();
+  function setBrightness(value: number | null) {
+    brightnessChange = brightnessChange
+      .then(() => invoke<void>('student_card_brightness', { value }))
+      .catch(() => {});
+  }
   let image = $state('');
   let message = $state('');
   let loading = $state(false);
@@ -43,18 +49,23 @@
         remaining = 0;
         deadline = 0;
       }
-      function suspend() {
+      function suspend(reopening = false) {
         request++;
         busy = false;
         loading = false;
         clearDisplay();
         const previous = viewId;
         viewId = '';
+        if (previous && !reopening) setBrightness(null);
         if (previous) void invoke('student_card_close', { viewId: previous }).catch(() => {});
       }
       async function load(fresh: boolean) {
         if (disposed || !foreground || document.hidden || busy || app.account !== owner || app.loggingOut) return;
-        if (fresh) { suspend(); viewId = crypto.randomUUID(); }
+        if (fresh) {
+          suspend(true);
+          viewId = crypto.randomUUID();
+          setBrightness(brightness);
+        }
         if (!viewId) return;
         busy = true;
         loading = true;

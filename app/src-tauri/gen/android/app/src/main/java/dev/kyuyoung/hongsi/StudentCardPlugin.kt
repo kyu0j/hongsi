@@ -4,6 +4,7 @@ import androidx.core.content.edit
 import android.app.Activity
 import android.content.Context
 import android.webkit.WebSettings
+import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import app.tauri.annotation.Command
@@ -19,6 +20,32 @@ class StudentCardValueArgs { var value: String = "" }
 
 @TauriPlugin
 class StudentCardPlugin(private val host: Activity) : Plugin(host) {
+    private var previousBrightness: Float? = null
+
+    private fun restoreBrightness() {
+        val previous = previousBrightness ?: return
+        host.window.attributes = host.window.attributes.apply { screenBrightness = previous }
+        previousBrightness = null
+    }
+
+    override fun onPause(activity: AppCompatActivity) = restoreBrightness()
+    override fun onDestroy(activity: AppCompatActivity) = restoreBrightness()
+
+    @Command fun setStudentCardBrightness(invoke: Invoke) {
+        val level = invoke.parseArgs(StudentCardValueArgs::class.java).value.toFloatOrNull()
+        host.runOnUiThread {
+            if (level == null) {
+                restoreBrightness()
+            } else if ((host as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) {
+                val attributes = host.window.attributes
+                if (previousBrightness == null) previousBrightness = attributes.screenBrightness
+                attributes.screenBrightness = level
+                host.window.attributes = attributes
+            }
+            invoke.resolve()
+        }
+    }
+
     @Command fun studentCardContext(invoke: Invoke) {
         host.runOnUiThread {
             try {

@@ -21,7 +21,7 @@
   import { app } from '../auth/auth-state.svelte';
   import { calendarArchive } from '../calendar/calendar-resources.svelte';
   import { updateCalendarArchive } from '../calendar/calendar-sync.svelte';
-  import { pref } from '../../shared/state/preferences';
+  import { pref, setPref } from '../../shared/state/preferences';
   import Avatar from '../../shared/ui/Avatar.svelte';
   import Icon from '../../shared/ui/Icon.svelte';
   import Sheet from '../../shared/ui/Sheet.svelte';
@@ -33,6 +33,11 @@
   let confirmLogoutAll = $state(false);
   let confirmDeleteData = $state(false);
   let studentCardOpen = $state(false);
+  const maxBrightness = 11;
+  const savedBrightness = pref<number>('student-card-brightness', maxBrightness);
+  let brightness = $state(Number.isInteger(savedBrightness) && savedBrightness >= 0 && savedBrightness <= maxBrightness
+    ? savedBrightness : maxBrightness);
+  const brightnessLabel = $derived(brightness === 0 ? '최소' : brightness === maxBrightness ? '최대' : String(brightness));
   let creditsOpen = $state(false);
 
   $effect(() => { if (!open || app.loggingOut || !app.account) studentCardOpen = false; });
@@ -121,6 +126,24 @@
         ? '현재 학기만 표시해요.'
         : '지난 학기까지 모두 표시해요.'}</p>
     </div>
+    {#if hasStudentCard}
+      <div class="set">
+        <label class="set-label" for="qr-brightness">학생증 QR 화면 밝기</label>
+        <div class="brightness">
+          <input id="qr-brightness" type="range" min="0" max={maxBrightness} step="1"
+            aria-valuetext={brightnessLabel} value={brightness}
+            oninput={(event) => {
+              brightness = event.currentTarget.valueAsNumber;
+              setPref('student-card-brightness', brightness);
+            }} />
+          <div class="track" aria-hidden="true">
+            <div class="fill" style:width={`${brightness / maxBrightness * 100}%`}>
+              <span class="thumb"><span class="level">{brightnessLabel}</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
     <div class="set">
       <span class="set-label">마감일 없는 과제 표시<Switch checked={settings.showUndatedAssignments} label="마감일 없는 과제 표시" disabled={!accountPreferences.loaded} onchange={setShowUndatedAssignments} /></span>
     </div>
@@ -164,7 +187,7 @@
   {/snippet}
 </Sheet>
 
-{#if hasStudentCard}<StudentCardSheet bind:open={studentCardOpen} />{/if}
+{#if hasStudentCard}<StudentCardSheet bind:open={studentCardOpen} brightness={brightness / maxBrightness} />{/if}
 <CreditsSheet bind:open={creditsOpen} />
 
 <Sheet bind:open={confirmLogoutAll} title="모든 기기에서 로그아웃할까요?" confirm>
@@ -255,6 +278,72 @@
   .set-hint {
     font-size: 12px;
   }
+
+  .brightness {
+    --thumb: 22px;
+    position: relative;
+    height: 60px;
+    margin: 0 9px -8px;
+  }
+  .brightness input {
+    position: absolute;
+    inset: auto 0 0;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 44px;
+    border: 0;
+    appearance: none;
+    opacity: 0;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+  .brightness input::-webkit-slider-thumb { appearance: none; width: var(--thumb); height: var(--thumb); }
+  .brightness input::-moz-range-thumb { border: 0; width: var(--thumb); height: var(--thumb); }
+  .track {
+    position: absolute;
+    inset: auto calc(var(--thumb) / 2) 19px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--surface-3);
+    pointer-events: none;
+  }
+  .fill {
+    position: relative;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--primary);
+    transition: width 100ms var(--ease);
+  }
+  .thumb {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translate(50%, -50%);
+    width: var(--thumb);
+    height: var(--thumb);
+    border-radius: 50%;
+    background: var(--primary);
+    border: 3px solid var(--surface);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 24%);
+  }
+  .level {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: 40px;
+    border-radius: 8px;
+    background: var(--primary-weak);
+    color: var(--primary-text);
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .brightness input:focus-visible + .track .thumb { outline: 2px solid var(--primary); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
 
   .version-info { display: grid; gap: 4px; min-width: 0; }
   .commit-hash { font-size: 12px; font-weight: 400; line-height: 1.5; user-select: text; }
